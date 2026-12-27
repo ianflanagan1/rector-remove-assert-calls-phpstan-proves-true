@@ -21,7 +21,7 @@ Requires PHP 8.3+ and Rector 2.8+.
 
 ## What it changes
 
-It removes a statement that is a call of PHP's `assert()` when PHPStan's type for its condition, at that point, is always true:
+It removes a statement that is a call of PHP's `assert()` when PHPStan's type for its condition, at that point, is always true, and evaluating its arguments can do nothing else:
 
 ```php
 /**
@@ -35,7 +35,21 @@ function half(int $n): int
 }
 ```
 
-It leaves an `assert()` alone when PHPStan can't prove its condition.
+PHP's `assert()` is the one it removes however the call writes the name (`assert`, `\assert`, `ASSERT`), with or without a description (`assert($n > 0, 'n is positive')`), and with its arguments named. A comment on the statement stays where the statement was, since it may say more than the `assert()` did.
+
+It leaves an `assert()` alone when:
+
+- PHPStan can't prove its condition, or finds it false.
+- it is in a branch PHPStan finds unreachable, where its condition's type is not `true`.
+- an argument, the condition or the description, does something besides giving a value, since removing the call would remove that too: it calls a function or method, or uses `new`, `clone`, an assignment, an increment or decrement, `print`, `include`, `eval`, `exit`, a backtick command, `throw`, `yield` or `yield from`.
+- an argument reads something through code a class declares: a property with a `get` hook, one declared only by a PHPDoc `@property` tag (read through `__get()`), or one named by an expression (`$order->{'count'}`); an element of a value that isn't known to be an array or a string (read through `ArrayAccess::offsetGet()`); or the string form of a value that may be an object (`(string) $name`, `$name . ''`, `"{$name}"`, through `__toString()`).
+- it isn't a whole statement: `$checked = assert(…)`, `@assert(…)`, `assert(…) or …`, `return assert(…)`.
+- `assert` names another function: a function of the file's namespace named `assert`, or a method named `assert`.
+- it is a first-class callable, `assert(...)`.
+
+The PHPStan rule `ianflanagan1/phpstan-no-assert-calls` reports every `assert()` call, the ones this rule leaves among them, each with its fix.
+
+Rector's own `RemoveDeadInstanceOfAssertRector` removes a subset of these: an `assert($x instanceof C)` on a variable or property whose native type is already `C`. Running both is harmless.
 
 ## Development
 
