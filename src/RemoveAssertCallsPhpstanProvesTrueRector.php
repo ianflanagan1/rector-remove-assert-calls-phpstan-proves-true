@@ -27,6 +27,7 @@ use PhpParser\Node\Expr\Yield_;
 use PhpParser\Node\Expr\YieldFrom;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt\Expression;
+use PhpParser\Node\Stmt\Nop;
 use PhpParser\NodeVisitor;
 use PHPStan\Analyser\Scope;
 use PHPStan\Reflection\ReflectionProvider;
@@ -115,9 +116,11 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
 
     /**
      * @param Expression $node
+     *
+     * @return Nop|NodeVisitor::REMOVE_NODE|null
      */
     #[Override]
-    public function refactor(Node $node): ?int
+    public function refactor(Node $node): Nop|int|null
     {
         $call = $node->expr;
         $scope = $node->getAttribute(AttributeKey::SCOPE);
@@ -142,7 +145,15 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
             return null;
         }
 
-        return NodeVisitor::REMOVE_NODE;
+        if ($node->getComments() === []) {
+            return NodeVisitor::REMOVE_NODE;
+        }
+
+        // The comments may say more than the assert() did, so they stay where it was
+        $nop = new Nop();
+        $nop->setAttribute('comments', $node->getComments());
+
+        return $nop;
     }
 
     /**
