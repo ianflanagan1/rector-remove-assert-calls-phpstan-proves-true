@@ -7,30 +7,39 @@ namespace IanFlanagan\RectorRules\RemoveAssertCallsPhpstanProvesTrue;
 use Override;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\Assign;
 use PhpParser\Node\Expr\AssignOp;
 use PhpParser\Node\Expr\AssignRef;
+use PhpParser\Node\Expr\BinaryOp\Concat;
 use PhpParser\Node\Expr\CallLike;
+use PhpParser\Node\Expr\Cast\String_;
 use PhpParser\Node\Expr\Clone_;
 use PhpParser\Node\Expr\Eval_;
 use PhpParser\Node\Expr\Exit_;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\Include_;
+use PhpParser\Node\Expr\NullsafePropertyFetch;
 use PhpParser\Node\Expr\PostDec;
 use PhpParser\Node\Expr\PostInc;
 use PhpParser\Node\Expr\PreDec;
 use PhpParser\Node\Expr\PreInc;
 use PhpParser\Node\Expr\Print_;
+use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\ShellExec;
 use PhpParser\Node\Expr\Throw_;
 use PhpParser\Node\Expr\Yield_;
 use PhpParser\Node\Expr\YieldFrom;
+use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
+use PhpParser\Node\Scalar\InterpolatedString;
 use PhpParser\Node\Stmt\Expression;
 use PhpParser\Node\Stmt\Nop;
 use PhpParser\NodeVisitor;
 use PHPStan\Analyser\Scope;
 use PHPStan\Reflection\ReflectionProvider;
+use PHPStan\Type\Type;
+use PHPStan\Type\TypeCombinator;
 use Rector\NodeTypeResolver\Node\AttributeKey;
 use Rector\PhpParser\Node\BetterNodeFinder;
 use Rector\Rector\AbstractRector;
@@ -140,7 +149,7 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
         if (
             $condition === null
             || !$scope->getType($condition->value)->isTrue()->yes()
-            || $this->argumentsDoSomething($call)
+            || $this->argumentsDoSomething($call, $scope)
         ) {
             return null;
         }
@@ -160,9 +169,12 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
      * Whether evaluating any argument of $call can do something besides giving a value, so that removing
      * the call would remove that too
      */
-    private function argumentsDoSomething(FuncCall $call): bool
+    private function argumentsDoSomething(FuncCall $call, Scope $scope): bool
     {
-        return $this->betterNodeFinder->findFirst($call->getArgs(), self::doesSomething(...)) !== null;
+        return $this->betterNodeFinder->findFirst(
+            $call->getArgs(),
+            static fn (Node $node): bool => self::doesSomething($node) || self::runsCodeOfAValue($node, $scope),
+        ) !== null;
     }
 
     private static function doesSomething(Node $node): bool
@@ -174,5 +186,61 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
         }
 
         return false;
+    }
+
+    /**
+     * Whether $node reads a property, an element or a string form through code that a value's class may
+     * declare: a property hook or `__get()`, `ArrayAccess::offsetGet()` or `__toString()`
+     */
+    private static function runsCodeOfAValue(Node $node, Scope $scope): bool
+    {
+        return match (true) {
+            $node instanceof PropertyFetch, $node instanceof NullsafePropertyFetch
+                => !self::readsADeclaredProperty($node, $scope),
+            $node instanceof ArrayDimFetch => !self::isArrayOrString($scope->getType($node->var)),
+            $node instanceof String_ => self::mayBeAnObject($node->expr, $scope),
+            $node instanceof Concat => self::mayBeAnObject($node->left, $scope)
+                || self::mayBeAnObject($node->right, $scope),
+            $node instanceof InterpolatedString => self::interpolatesAnObject($node, $scope),
+            default => false,
+        };
+    }
+
+    /**
+     * Whether $fetch reads a property its class declares, with no hook to run when it is read
+     */
+    private static function readsADeclaredProperty(PropertyFetch|NullsafePropertyFetch $fetch, Scope $scope): bool
+    {
+        if (!$fetch->name instanceof Identifier) {
+            return false;
+        }
+
+        $name = $fetch->name->toString();
+        $property = $scope->getInstancePropertyReflection(TypeCombinator::removeNull($scope->getType($fetch->var)), $name);
+
+        return $property !== null
+            && $property->getDeclaringClass()->hasNativeProperty($name)
+            && !$property->hasHook('get');
+    }
+
+    private static function isArrayOrString(Type $type): bool
+    {
+        return $type->isArray()->yes() || $type->isString()->yes();
+    }
+
+    private static function interpolatesAnObject(InterpolatedString $string, Scope $scope): bool
+    {
+        foreach ($string->parts as $part) {
+            if ($part instanceof Expr && self::mayBeAnObject($part, $scope)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function mayBeAnObject(Expr $expr, Scope $scope): bool
+    {
+        return !$scope->getType($expr)->isObject()->no();
     }
 }
