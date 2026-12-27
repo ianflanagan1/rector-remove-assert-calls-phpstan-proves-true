@@ -54,7 +54,8 @@ use Rector\RuleDoc\RuleDefinition;
 final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector implements DocumentedRuleInterface
 {
     /**
-     * The expressions that can do something besides giving a value: a call or `new`, a write to a
+     * The expressions that can do something besides giving a value: a call (other than of a function that
+     * only tests a type) or `new`, a write to a
      * variable, and the language constructs that run code, print, end the program or leave the function
      *
      * @var list<class-string<Expr>>
@@ -77,6 +78,31 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
         Throw_::class,
         Yield_::class,
         YieldFrom::class,
+    ];
+
+    /**
+     * PHP's functions that only test a value's type, with no code of the value's to run and no class to
+     * autoload (unlike is_callable(), is_a() or class_exists())
+     *
+     * @var list<string>
+     */
+    private const array FUNCTIONS_THAT_ONLY_TEST_A_TYPE = [
+        'is_int',
+        'is_integer',
+        'is_long',
+        'is_string',
+        'is_float',
+        'is_double',
+        'is_bool',
+        'is_array',
+        'is_null',
+        'is_object',
+        'is_scalar',
+        'is_numeric',
+        'is_iterable',
+        'is_countable',
+        'is_resource',
+        'array_is_list',
     ];
 
     public function __construct(
@@ -137,9 +163,8 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
         if (
             !$call instanceof FuncCall
             || !$call->name instanceof Name
-            || $call->isFirstClassCallable()
             || !$scope instanceof Scope
-            || strtolower($this->reflectionProvider->resolveFunctionName($call->name, $scope) ?? '') !== 'assert'
+            || $this->functionName($call, $scope) !== 'assert'
         ) {
             return null;
         }
@@ -173,12 +198,31 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
     {
         return $this->betterNodeFinder->findFirst(
             $call->getArgs(),
-            static fn (Node $node): bool => self::doesSomething($node) || self::runsCodeOfAValue($node, $scope),
+            fn (Node $node): bool => $this->doesSomething($node, $scope) || self::runsCodeOfAValue($node, $scope),
         ) !== null;
     }
 
-    private static function doesSomething(Node $node): bool
+    /**
+     * The name of the function $call calls, in lower case, where it names one and isn't a first-class
+     * callable: a function of PHP's own has no namespace
+     */
+    private function functionName(FuncCall $call, Scope $scope): ?string
     {
+        if (!$call->name instanceof Name || $call->isFirstClassCallable()) {
+            return null;
+        }
+
+        $name = $this->reflectionProvider->resolveFunctionName($call->name, $scope);
+
+        return $name === null ? null : strtolower($name);
+    }
+
+    private function doesSomething(Node $node, Scope $scope): bool
+    {
+        if ($node instanceof FuncCall && $this->onlyTestsAType($node, $scope)) {
+            return false;
+        }
+
         foreach (self::NODES_THAT_DO_SOMETHING as $class) {
             if ($node instanceof $class) {
                 return true;
@@ -186,6 +230,26 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
         }
 
         return false;
+    }
+
+    /**
+     * Whether $call calls one of PHP's functions that only tests a value's type or counts an array's
+     * elements, and so does nothing but give a value; what its arguments do is judged on its own
+     */
+    private function onlyTestsAType(FuncCall $call, Scope $scope): bool
+    {
+        $name = $this->functionName($call, $scope);
+
+        if (in_array($name, self::FUNCTIONS_THAT_ONLY_TEST_A_TYPE, true)) {
+            return true;
+        }
+
+        // Counting an object runs its count() method
+        $counted = $call->getArg('value', 0);
+
+        return in_array($name, ['count', 'sizeof'], true)
+            && $counted !== null
+            && $scope->getType($counted->value)->isArray()->yes();
     }
 
     /**

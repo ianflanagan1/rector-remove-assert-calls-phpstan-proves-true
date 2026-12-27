@@ -35,14 +35,15 @@ function half(int $n): int
 }
 ```
 
-PHP's `assert()` is the one it removes however the call writes the name (`assert`, `\assert`, `ASSERT`), with or without a description (`assert($n > 0, 'n is positive')`), and with its arguments named. A comment on the statement stays where the statement was, since it may say more than the `assert()` did.
+PHP's `assert()` is the one it removes however the call writes the name (`assert`, `\assert`, `ASSERT`), with or without a description (`assert($n > 0, 'n is positive')`), and with its arguments named. A call of one of PHP's functions that only test a type doesn't stop the removal, where its own arguments do nothing else: `is_int`, `is_integer`, `is_long`, `is_string`, `is_float`, `is_double`, `is_bool`, `is_array`, `is_null`, `is_object`, `is_scalar`, `is_numeric`, `is_iterable`, `is_countable`, `is_resource` and `array_is_list`, and `count` or `sizeof` of a value PHPStan types as an array. So `assert(is_string($name))` goes when `$name` is a `string`. A function of the file's namespace with one of these names is not PHP's, and stops it. A comment on the statement stays where the statement was, since it may say more than the `assert()` did.
 
 It leaves an `assert()` alone when:
 
 - PHPStan can't prove its condition, or finds it false.
 - it is in a branch PHPStan finds unreachable, where its condition's type is not `true`.
-- an argument, the condition or the description, does something besides giving a value, since removing the call would remove that too: it calls a function or method, or uses `new`, `clone`, an assignment, an increment or decrement, `print`, `include`, `eval`, `exit`, a backtick command, `throw`, `yield` or `yield from`.
+- an argument, the condition or the description, does something besides giving a value, since removing the call would remove that too: it calls any other function, or a method, or uses `new`, `clone`, an assignment, an increment or decrement, `print`, `include`, `eval`, `exit`, a backtick command, `throw`, `yield` or `yield from`.
 - an argument reads something through code a class declares: a property with a `get` hook, one declared only by a PHPDoc `@property` tag (read through `__get()`), or one named by an expression (`$order->{'count'}`); an element of a value that isn't known to be an array or a string (read through `ArrayAccess::offsetGet()`); or the string form of a value that may be an object (`(string) $name`, `$name . ''`, `"{$name}"`, through `__toString()`).
+- it calls `is_callable()`, `is_a()`, `is_subclass_of()`, `class_exists()` or another function that can autoload a class, or `count()` or `sizeof()` of a value that may be an object, whose `count()` method would run.
 - it isn't a whole statement: `$checked = assert(…)`, `@assert(…)`, `assert(…) or …`, `return assert(…)`.
 - `assert` names another function: a function of the file's namespace named `assert`, or a method named `assert`.
 - it is a first-class callable, `assert(...)`.
