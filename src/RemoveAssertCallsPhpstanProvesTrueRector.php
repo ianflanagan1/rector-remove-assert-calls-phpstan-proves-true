@@ -162,7 +162,6 @@ final class RemoveAssertCallsPhpstanProvesTrueRector extends AbstractRector impl
 
         if (
             !$call instanceof FuncCall
-            || !$call->name instanceof Name
             || !$scope instanceof Scope
             || $this->functionName($call, $scope) !== 'assert'
         ) {
